@@ -4,7 +4,7 @@ import numpy as np
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLineEdit, QPushButton, QLabel, QFrame, QProgressBar, QMessageBox, 
-    QListWidget, QSplitter, QFileDialog, QComboBox, QScrollArea, QSlider
+    QListWidget, QSplitter, QFileDialog, QComboBox, QScrollArea, QSlider, QInputDialog
 )
 from PySide6.QtCore import Qt, QUrl, QTimer, Signal
 from PySide6.QtGui import QPainter, QColor, QPen, QBrush
@@ -27,6 +27,35 @@ class WaveformCutter(QWidget):
         self.dragging = None
         self.setMouseTracking(True)
         self.setStyleSheet("background-color: #0d1b2a; border-radius: 8px;")
+        
+        # Undo/Redo System
+        self.undo_stack = []
+        self.redo_stack = []
+
+    def _save_state(self):
+        """Saves current regions to undo stack."""
+        self.undo_stack.append([dict(r) for r in self.tagged_regions])
+        if len(self.undo_stack) > 50: self.undo_stack.pop(0)
+
+    def undo(self):
+        if self.undo_stack:
+            # Capture current state into redo before going back
+            self.redo_stack.append([dict(r) for r in self.tagged_regions])
+            # Restore the last saved state
+            self.tagged_regions = self.undo_stack.pop()
+            self.update()
+            return True
+        return False
+
+    def redo(self):
+        if self.redo_stack:
+            # Capture current state into undo before going forward
+            self.undo_stack.append([dict(r) for r in self.tagged_regions])
+            # Restore state
+            self.tagged_regions = self.redo_stack.pop()
+            self.update()
+            return True
+        return False
 
     def set_waveform(self, data):
         self.waveform_data = data
@@ -37,16 +66,22 @@ class WaveformCutter(QWidget):
         self.update()
 
     def add_current_to_tagged(self, name=""):
+        self._save_state()
+        self.redo_stack.clear()
         self.tagged_regions.append({"start": self.start_ratio, "end": self.end_ratio, "name": name})
         self.update()
         return self.tagged_regions[-1]
 
     def clear_tagged(self):
+        self._save_state()
+        self.redo_stack.clear()
         self.tagged_regions = []
         self.update()
 
     def remove_tagged(self, index):
         if 0 <= index < len(self.tagged_regions):
+            self._save_state()
+            self.redo_stack.clear()
             self.tagged_regions.pop(index)
             self.update()
 
@@ -186,7 +221,11 @@ class TikTokDatasetApp(QMainWindow):
         super().__init__()
         self.setWindowTitle("TikTok Video Dataset Tool")
         self.resize(1100, 900)
+        self.username = "Unknown"
+        self.ask_for_username()
+        
         self.current_path = None
+        self.current_url = None
         self.duration = 0
         self.current_title = "video"
         self.export_dir = os.path.abspath("output")
@@ -304,6 +343,12 @@ class TikTokDatasetApp(QMainWindow):
         self.play_btn = ModernButton("PLAY/PAUSE", "#219ebc")
         self.play_btn.clicked.connect(self.toggle_play)
         
+        # Undo/Redo Buttons
+        self.undo_btn = ModernButton("↺ UNDO", "#457b9d")
+        self.undo_btn.clicked.connect(self.handle_undo)
+        self.redo_btn = ModernButton("↻ REDO", "#457b9d")
+        self.redo_btn.clicked.connect(self.handle_redo)
+        
         self.label_combo = QComboBox()
         self.label_combo.setEditable(True)
         self.label_combo.addItems(["Speaker_1", "Speaker_2", "Background_Music", "Noise", "Funny_Sound"])
@@ -320,6 +365,8 @@ class TikTokDatasetApp(QMainWindow):
         self.save_all_btn.setEnabled(False)
         
         ctrl_box.addWidget(self.play_btn)
+        ctrl_box.addWidget(self.undo_btn)
+        ctrl_box.addWidget(self.redo_btn)
         ctrl_box.addStretch()
         ctrl_box.addWidget(QLabel("Label:"))
         ctrl_box.addWidget(self.label_combo)
@@ -333,20 +380,63 @@ class TikTokDatasetApp(QMainWindow):
         # Load initial labels from folder
         self.update_label_list()
         self.load_history()
+        
+        # Shortcuts
+        from PySide6.QtGui import QShortcut, QKeySequence
+        QShortcut(QKeySequence("Ctrl+Z"), self, self.handle_undo)
+        QShortcut(QKeySequence("Ctrl+Y"), self, self.handle_redo)
+
+    def handle_undo(self):
+        if self.cutter.undo():
+            self.update_queue_list()
+            self.status_lbl.setText("Undo successful")
+
+    def handle_redo(self):
+        if self.cutter.redo():
+            self.update_queue_list()
+            self.status_lbl.setText("Redo successful")
+
+    def update_queue_list(self):
+        self.queue_list.clear()
+        for reg in self.cutter.tagged_regions:
+            start_s = (reg["start"] * self.duration) / 1000
+            end_s = (reg["end"] * self.duration) / 1000
+            display_name = reg["name"] if reg["name"] else "Clip"
+            self.queue_list.addItem(f"{display_name}: {start_s:.1f}s - {end_s:.1f}s")
+
+    def ask_for_username(self):
+        name, ok = QInputDialog.getText(self, "Welcome", "Masukkan Nama Anda (untuk tag labeling):")
+        if ok and name:
+            self.username = name.strip()
+        else:
+            self.username = "User_" + str(np.random.randint(1000, 9999))
+
+    def show_premium_alert(self, title, message):
+        """Shows a styled dark-theme message box."""
+        msg = QMessageBox(self)
+        msg.setWindowTitle(title)
+        msg.setText(message)
+        msg.setIcon(QMessageBox.Information)
+        msg.setStyleSheet("""
+            QMessageBox { background-color: #001d3d; color: #caf0f8; }
+            QLabel { color: #caf0f8; font-size: 14px; font-family: 'Segoe UI'; }
+            QPushButton { background-color: #003566; color: white; border-radius: 5px; padding: 5px 15px; min-width: 80px; }
+            QPushButton:hover { background-color: #00b4d8; }
+        """)
+        msg.exec()
 
     def load_history(self):
-        """Loads processed videos from SQLite into the history list."""
-        import sqlite3
+        """Loads processed videos from Turso into the history list."""
         self.history_list.clear()
         try:
-            conn = sqlite3.connect("dataset.db")
-            cursor = conn.cursor()
-            cursor.execute("SELECT title, video_id FROM processed_videos ORDER BY timestamp DESC LIMIT 50")
-            for title, vid in cursor.fetchall():
-                self.history_list.addItem(f"{title} ({vid})")
-            conn.close()
-        except:
-            pass
+            from downloader import TikTokDownloader
+            db = TikTokDownloader()
+            rows = db.get_history()
+            for title, vid, worker in rows:
+                self.history_list.addItem(f"[{worker}] {title}")
+        except Exception as e:
+            print(f"History Load Error: {e}")
+            self.history_list.addItem("Error loading history from cloud.")
 
     def handle_zoom(self, value):
         zoom_factor = value / 100.0
@@ -397,7 +487,9 @@ class TikTokDatasetApp(QMainWindow):
     def handle_download(self):
         url = self.url_input.text().strip()
         if not url: return
-        self.status_lbl.setText("Extracting info...")
+        
+        self.status_lbl.setText("Checking database & downloading...")
+        self.status_lbl.setStyleSheet("color: #00b4d8; font-weight: bold;")
         self.download_btn.setEnabled(False)
         self.progress.setVisible(True)
         self.progress.setRange(0, 0)
@@ -406,13 +498,13 @@ class TikTokDatasetApp(QMainWindow):
         self.worker.error.connect(self.on_dl_error)
         self.worker.start()
 
-    def on_dl_success(self, path, title, from_db):
+    def on_dl_success(self, path, title, from_db, worker_name=""):
+        self.progress.setVisible(False)
+        self.download_btn.setEnabled(True)
+        
         if from_db:
-            self.status_lbl.setText("VIDEO ALREADY PROCESSED!")
+            self.status_lbl.setText(f"SKIP: ALREADY LABELED BY {worker_name.upper()}")
             self.status_lbl.setStyleSheet("color: #ffb703; font-weight: bold;")
-            QMessageBox.information(self, "Already Done", f"Video '{title}' sudah pernah di-download dan dilabeli.\nSilakan masukkan URL lain.")
-            self.progress.setVisible(False)
-            self.download_btn.setEnabled(True)
             return
 
         self.status_lbl.setText("New video downloaded successfully!")
@@ -420,6 +512,7 @@ class TikTokDatasetApp(QMainWindow):
             
         self.duration = 0
         self.current_path = path
+        self.current_url = self.url_input.text().strip()
         self.current_title = "".join(x for x in title if x.isalnum() or x in "._- ").strip()[:30]
         self.media_player.setSource(QUrl.fromLocalFile(os.path.abspath(path)))
         self.queue_list.clear()
@@ -468,14 +561,20 @@ class TikTokDatasetApp(QMainWindow):
 
     def tag_current_selection(self):
         label = self.label_combo.currentText().strip()
-        reg = self.cutter.add_current_to_tagged(label)
-        start_s, end_s = (reg["start"] * self.duration) / 1000, (reg["end"] * self.duration) / 1000
-        display_name = label if label else f"Clip {self.queue_list.count() + 1}"
-        self.queue_list.addItem(f"{display_name}: {start_s:.1f}s - {end_s:.1f}s")
+        self.cutter.add_current_to_tagged(label)
+        self.update_queue_list()
         
         # Add to combo items if it's a new label
         if self.label_combo.findText(label) == -1:
             self.label_combo.addItem(label)
+
+    def update_queue_list(self):
+        self.queue_list.clear()
+        for reg in self.cutter.tagged_regions:
+            start_s = (reg["start"] * self.duration) / 1000
+            end_s = (reg["end"] * self.duration) / 1000
+            display_name = reg["name"] if reg["name"] else "Clip"
+            self.queue_list.addItem(f"{display_name}: {start_s:.1f}s - {end_s:.1f}s")
 
     def process_batch(self):
         if not self.cutter.tagged_regions: return
@@ -486,12 +585,21 @@ class TikTokDatasetApp(QMainWindow):
 
     def batch_processing(self, index):
         if index >= len(self.cutter.tagged_regions):
+            # MARK AS PROCESSED IN CLOUD DB ONLY AFTER SUCCESSFUL EXPORT
+            if self.current_url:
+                from downloader import TikTokDownloader
+                db = TikTokDownloader()
+                vid = db.extract_video_id(self.current_url)
+                if vid:
+                    db.mark_url_processed(vid, self.current_url, self.current_title, self.current_path, self.username)
+            
             self.save_all_btn.setEnabled(True)
             self.progress.setVisible(False)
-            QMessageBox.information(self, "Success", "All clips saved as WAV!")
+            QMessageBox.information(self, "Success", "All clips saved as WAV and marked as processed!")
             self.queue_list.clear()
             self.cutter.clear_tagged()
             self.update_label_list() # Refresh labels from folder
+            self.load_history() # Refresh history
             return
         reg = self.cutter.tagged_regions[index]
         start_s, end_s = (reg["start"] * self.duration) / 1000, (reg["end"] * self.duration) / 1000

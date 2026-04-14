@@ -2,19 +2,85 @@ import os
 import subprocess
 import yt_dlp
 import uuid
+import sqlite3
+import re
 
 class TikTokDownloader:
-    def __init__(self, download_dir="downloads", output_dir="output"):
+    def __init__(self, download_dir="downloads", output_dir="output", db_path="dataset.db"):
         self.download_dir = download_dir
         self.output_dir = output_dir
+        self.db_path = db_path
         
         if not os.path.exists(self.download_dir):
             os.makedirs(self.download_dir)
         if not os.path.exists(self.output_dir):
             os.makedirs(self.output_dir)
+            
+        self._init_db()
+
+    def _init_db(self):
+        """Initializes the SQLite database for tracking processed URLs."""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS processed_videos (
+                video_id TEXT PRIMARY KEY,
+                url TEXT,
+                title TEXT,
+                filepath TEXT,
+                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        conn.commit()
+        conn.close()
+
+    def extract_video_id(self, url):
+        """Extracts unique TikTok video ID from URL, ignoring query parameters."""
+        # Common patterns: /video/12345 or v/12345
+        match = re.search(r'video/(\d+)', url)
+        if match:
+            return match.group(1)
+        return None
+
+    def get_existing_video(self, url):
+        """Checks if video ID already exists in DB and if the file still exists."""
+        video_id = self.extract_video_id(url)
+        if not video_id:
+            return None
+            
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute('SELECT filepath, title FROM processed_videos WHERE video_id = ?', (video_id,))
+        result = cursor.fetchone()
+        conn.close()
+        
+        if result and os.path.exists(result[0]):
+            return result[0], result[1]
+        return None
+
+    def mark_url_processed(self, video_id, url, title, filepath):
+        """Saves processed video info to DB."""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT OR REPLACE INTO processed_videos (video_id, url, title, filepath)
+            VALUES (?, ?, ?, ?)
+        ''', (video_id, url, title, filepath))
+        conn.commit()
+        conn.close()
 
     def download_video(self, url):
-        """Downloads video from TikTok URL and returns the local path."""
+        """Downloads video from TikTok URL and returns the local path. Checks DB for duplicates."""
+        # 1. Check if already processed
+        existing = self.get_existing_video(url)
+        if existing:
+            print(f"Video already downloaded: {existing[0]}")
+            return existing[0], existing[1], True
+
+        # 2. Extract ID for later
+        video_id = self.extract_video_id(url)
+        
+        # 3. Download if new
         random_name = str(uuid.uuid4())
         output_tmpl = os.path.join(self.download_dir, f"{random_name}.%(ext)s")
         
@@ -27,10 +93,15 @@ class TikTokDownloader:
         
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=True)
-            # Find the actual file downloaded
             ext = info.get('ext', 'mp4')
+            title = info.get('title', 'Unknown Title')
             filepath = os.path.join(self.download_dir, f"{random_name}.{ext}")
-            return filepath, info.get('title', 'Unknown Title')
+            
+            # 4. Save to DB
+            if video_id:
+                self.mark_url_processed(video_id, url, title, filepath)
+                
+            return filepath, title, False
 
     def clip_audio(self, input_path, start_time, end_time, filename=None, custom_export_dir=None):
         """Clips audio from start_time to end_time (in seconds) using ffmpeg."""

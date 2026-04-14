@@ -223,6 +223,11 @@ class TikTokDatasetApp(QMainWindow):
         self.progress.setVisible(False)
         main_layout.addWidget(self.progress)
 
+        self.status_lbl = QLabel("")
+        self.status_lbl.setStyleSheet("color: #00b4d8; font-weight: bold;")
+        self.status_lbl.setAlignment(Qt.AlignCenter)
+        main_layout.addWidget(self.status_lbl)
+
         export_box = QHBoxLayout()
         self.export_path_lbl = QLabel("Export Folder: " + self.export_dir)
         self.export_path_lbl.setStyleSheet("color: #90e0ef; font-size: 13px;")
@@ -285,6 +290,12 @@ class TikTokDatasetApp(QMainWindow):
         self.queue_list = QListWidget()
         self.queue_list.setStyleSheet("background: #001d3d; color: #ffb703; border: 1px solid #003566;")
         queue_part.addWidget(self.queue_list)
+        
+        queue_part.addWidget(QLabel("HISTORY (Local DB)"))
+        self.history_list = QListWidget()
+        self.history_list.setStyleSheet("background: #001d3d; color: #caf0f8; border: 1px solid #003566; font-size: 11px;")
+        queue_part.addWidget(self.history_list)
+        
         cutter_row.addLayout(queue_part, 1)
         
         bottom_layout.addLayout(cutter_row)
@@ -321,6 +332,21 @@ class TikTokDatasetApp(QMainWindow):
         
         # Load initial labels from folder
         self.update_label_list()
+        self.load_history()
+
+    def load_history(self):
+        """Loads processed videos from SQLite into the history list."""
+        import sqlite3
+        self.history_list.clear()
+        try:
+            conn = sqlite3.connect("dataset.db")
+            cursor = conn.cursor()
+            cursor.execute("SELECT title, video_id FROM processed_videos ORDER BY timestamp DESC LIMIT 50")
+            for title, vid in cursor.fetchall():
+                self.history_list.addItem(f"{title} ({vid})")
+            conn.close()
+        except:
+            pass
 
     def handle_zoom(self, value):
         zoom_factor = value / 100.0
@@ -371,6 +397,7 @@ class TikTokDatasetApp(QMainWindow):
     def handle_download(self):
         url = self.url_input.text().strip()
         if not url: return
+        self.status_lbl.setText("Extracting info...")
         self.download_btn.setEnabled(False)
         self.progress.setVisible(True)
         self.progress.setRange(0, 0)
@@ -379,7 +406,18 @@ class TikTokDatasetApp(QMainWindow):
         self.worker.error.connect(self.on_dl_error)
         self.worker.start()
 
-    def on_dl_success(self, path, title):
+    def on_dl_success(self, path, title, from_db):
+        if from_db:
+            self.status_lbl.setText("VIDEO ALREADY PROCESSED!")
+            self.status_lbl.setStyleSheet("color: #ffb703; font-weight: bold;")
+            QMessageBox.information(self, "Already Done", f"Video '{title}' sudah pernah di-download dan dilabeli.\nSilakan masukkan URL lain.")
+            self.progress.setVisible(False)
+            self.download_btn.setEnabled(True)
+            return
+
+        self.status_lbl.setText("New video downloaded successfully!")
+        self.status_lbl.setStyleSheet("color: #00f5d4; font-weight: bold;")
+            
         self.duration = 0
         self.current_path = path
         self.current_title = "".join(x for x in title if x.isalnum() or x in "._- ").strip()[:30]
@@ -389,6 +427,7 @@ class TikTokDatasetApp(QMainWindow):
         self.wv_worker = WaveformWorker(path)
         self.wv_worker.finished.connect(self.cutter.set_waveform)
         self.wv_worker.start()
+        self.load_history()
 
     def on_dl_error(self, err):
         self.download_btn.setEnabled(True)

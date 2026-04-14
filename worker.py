@@ -2,7 +2,7 @@ from PySide6.QtCore import QThread, Signal
 from downloader import TikTokDownloader
 
 class DownloadWorker(QThread):
-    finished = Signal(str, str) # filepath, title
+    finished = Signal(str, str, bool) # filepath, title, from_db
     error = Signal(str)
 
     def __init__(self, url):
@@ -12,8 +12,8 @@ class DownloadWorker(QThread):
 
     def run(self):
         try:
-            filepath, title = self.downloader.download_video(self.url)
-            self.finished.emit(filepath, title)
+            filepath, title, from_db = self.downloader.download_video(self.url)
+            self.finished.emit(filepath, title, from_db)
         except Exception as e:
             self.error.emit(str(e))
 
